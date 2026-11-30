@@ -93,3 +93,10 @@ android-apk/*.jks
 env-abon-SETUP.txt
 dokumenty/secrets/
 secrets/
+/freebuff-sites-build/
+/.open-next/
+/.wrangler/
+
+# Vendored pg-cloudflare build output is required for the Workers bundle
+!vendor/pg-cloudflare/dist/
+!vendor/pg-cloudflare/dist/**

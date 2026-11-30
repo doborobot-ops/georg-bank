@@ -1,0 +1,8 @@
+{
+  "name": "pg-cloudflare",
+  "version": "1.4.0",
+  "description": "Cloudflare Workers socket implementation for node-postgres (vendored: identical to pg-cloudflare 1.4.0 dist/, but without the conditional `exports` map so bundlers trace the workerd build).",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "license": "MIT"
+}
