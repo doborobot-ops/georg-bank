@@ -47,20 +47,20 @@ if (isCloudflareRuntime) {
 const hasSsl = rawUrl?.includes('sslmode=') ?? false
 const connectionString = buildConnectionString(rawUrl)
 
-export const pool = isCloudflareRuntime
-  ? new NeonPool({ connectionString, max: 1, idleTimeoutMillis: 5_000 })
+export const pool: Pool = isCloudflareRuntime
+  ? (new NeonPool({ connectionString, max: 1, idleTimeoutMillis: 5_000 }) as unknown as Pool)
   : new Pool({
       connectionString,
       // Always allow self-signed certs on VPS; set to true only when you have
       // a proper CA-signed certificate.
       ssl: hasSsl ? { rejectUnauthorized: false } : undefined,
-    }) as unknown as Pool
+    })
 
 // Without a listener, an idle-client socket error is emitted as an unhandled
 // 'error' event — on Cloudflare Workers that kills the whole request (502).
-pool.on?.('error', (error) => {
+pool.on?.('error', (error: Error) => {
   const message = error instanceof Error ? error.message : String(error)
   console.error('[db] idle client error:', message)
 })
 
-export const db = drizzle(pool, { schema }) as unknown as ReturnType<typeof drizzle>
+export const db = drizzle(pool, { schema })
