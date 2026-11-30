@@ -5,16 +5,22 @@ import { getGuestConfig, isDedicatedGuestEmail } from '@/lib/guest-auth'
 import { isAppPinConfigured } from '@/lib/app-pin'
 import { computeHealthOk } from '@/lib/health-readiness'
 import { getAccessEnabled } from '@/lib/access-flow'
-import { requireSession } from '@/lib/api-auth'
+import { hasSession } from '@/lib/api-auth'
+import { sanitizeErrorDetail } from '@/lib/debug-error'
 
 export const dynamic = 'force-dynamic'
 
 /**
- * Readiness probe (no secrets). Auth-gated: 401 without a better-auth session.
+ * Liveness probe for uptime monitors: public, 200 while the app is serving.
+ * It intentionally touches no database and exposes no configuration, so it
+ * cannot leak secrets and cannot flip to an error because Postgres is down.
+ * Detailed readiness (DB probe, env presence) is only returned to callers with
+ * a better-auth session.
  */
 export async function GET(request: NextRequest) {
-  const unauthorized = await requireSession(request)
-  if (unauthorized) return unauthorized
+  if (!(await hasSession(request))) {
+    return NextResponse.json({ ok: true, status: 'ok' })
+  }
 
   const hasDatabaseUrl = Boolean(resolveDatabaseUrl())
   const hasBetterAuthSecret = Boolean(process.env.BETTER_AUTH_SECRET?.trim())
@@ -30,9 +36,7 @@ export async function GET(request: NextRequest) {
   let databaseErrorDetail: string | null = null
   let databaseTables: number | null = null
 
-  if (!hasDatabaseUrl) {
-    database = 'unconfigured'
-  } else {
+  if (hasDatabaseUrl) {
     try {
       await pool.query('SELECT 1')
       database = 'ok'
@@ -42,15 +46,12 @@ export async function GET(request: NextRequest) {
       databaseTables = tables.rows[0]?.c ?? 0
     } catch (error) {
       database = 'unreachable'
-      const message = error instanceof Error ? error.message : String(error)
-      console.error('[health] database probe failed:', message)
+      // Credentials-free diagnostic: the shared sanitizer strips user:pass@
+      // and password=… so the connection string is never echoed.
+      const detail = sanitizeErrorDetail(error)
+      console.error('[health] database probe failed:', detail.message)
       databaseError = 'connection_failed'
-      // Credentials-free diagnostic: strip anything that looks like user:pass@
-      // so the connection string itself is never echoed.
-      databaseErrorDetail = message
-        .replace(/\/\/[^@\s]*@/g, '//***@')
-        .replace(/password=[^&\s]*/gi, 'password=***')
-        .slice(0, 180)
+      databaseErrorDetail = detail.message
     }
   }
 

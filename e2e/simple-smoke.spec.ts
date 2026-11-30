@@ -1,18 +1,14 @@
 import { test, expect } from './fixtures'
 
 test.describe('Simple Smoke Tests', () => {
-  test('API Health endpoint', async ({ page }) => {
+  test('API Health endpoint (public liveness)', async ({ page }) => {
     const response = await page.request.get('/api/health')
-    const status = response.status()
-    // CI has Postgres → 200 when fully configured; local without DB may return 503
-    expect([200, 503]).toContain(status)
+    // Anonymous callers get the liveness probe: 200 and no diagnostics.
+    expect(response.status()).toBe(200)
     const data = await response.json()
-    expect(data).toHaveProperty('ok')
-    expect(data).toHaveProperty('betterAuth')
-    if (status === 200) {
-      expect(data.ok).toBe(true)
-      expect(data.database).toBe('ok')
-    }
+    expect(data).toEqual({ ok: true, status: 'ok' })
+    expect(data).not.toHaveProperty('database')
+    expect(data).not.toHaveProperty('betterAuth')
   })
 
   test('Main page loads (gate when enabled)', async ({ page }) => {
