@@ -1,19 +1,21 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { pool } from '@/lib/db'
 import { resolveDatabaseUrl } from '@/lib/db/resolve-database-url'
 import { getGuestConfig, isDedicatedGuestEmail } from '@/lib/guest-auth'
 import { isAppPinConfigured } from '@/lib/app-pin'
 import { computeHealthOk } from '@/lib/health-readiness'
-
 import { getAccessEnabled } from '@/lib/access-flow'
+import { requireSession } from '@/lib/api-auth'
 
 export const dynamic = 'force-dynamic'
 
 /**
- * Public readiness probe (no secrets). Reports guest/PIN config flags for diagnostics;
- * PIN-only deployments stay 200 when core infra is up even if guest env is invalid.
+ * Readiness probe (no secrets). Auth-gated: 401 without a better-auth session.
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const unauthorized = await requireSession(request)
+  if (unauthorized) return unauthorized
+
   const hasDatabaseUrl = Boolean(resolveDatabaseUrl())
   const hasBetterAuthSecret = Boolean(process.env.BETTER_AUTH_SECRET?.trim())
   const betterAuthUrl = process.env.BETTER_AUTH_URL?.trim() || null
@@ -25,23 +27,30 @@ export async function GET() {
 
   let database: 'ok' | 'unreachable' | 'unconfigured' = 'unconfigured'
   let databaseError: string | null = null
+  let databaseErrorDetail: string | null = null
+  let databaseTables: number | null = null
 
   if (!hasDatabaseUrl) {
     database = 'unconfigured'
   } else {
     try {
-      const client = await pool.connect()
-      try {
-        await client.query('SELECT 1')
-        database = 'ok'
-      } finally {
-        client.release()
-      }
+      await pool.query('SELECT 1')
+      database = 'ok'
+      const tables = await pool.query<{ c: number }>(
+        "SELECT count(*)::int AS c FROM information_schema.tables WHERE table_schema = 'public'"
+      )
+      databaseTables = tables.rows[0]?.c ?? 0
     } catch (error) {
       database = 'unreachable'
       const message = error instanceof Error ? error.message : String(error)
       console.error('[health] database probe failed:', message)
       databaseError = 'connection_failed'
+      // Credentials-free diagnostic: strip anything that looks like user:pass@
+      // so the connection string itself is never echoed.
+      databaseErrorDetail = message
+        .replace(/\/\/[^@\s]*@/g, '//***@')
+        .replace(/password=[^&\s]*/gi, 'password=***')
+        .slice(0, 180)
     }
   }
 
@@ -61,6 +70,8 @@ export async function GET() {
       status: ok ? 'ok' : 'error',
       database,
       databaseError,
+      databaseErrorDetail,
+      databaseTables,
       accessFlow: {
         enabled: getAccessEnabled(),
       },

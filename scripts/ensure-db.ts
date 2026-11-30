@@ -3,6 +3,7 @@ import path from 'path'
 import { config as loadEnv } from 'dotenv'
 import { Pool } from 'pg'
 import { resolveDatabaseUrl } from '../lib/db/resolve-database-url'
+import { SCHEMA_SQL } from '../lib/db/schema-sql.generated'
 
 // `npm run build` runs this before Next.js loads .env.local
 loadEnv({ path: '.env.local' })
@@ -22,9 +23,16 @@ function buildPool() {
   }
 
   const hasSsl = rawUrl.includes('sslmode=')
-  const connectionString = rawUrl
-    .replace(/[?&]sslmode=[^&]*/g, '')
-    .replace(/\?$/, '')
+  // URL-based param stripping — see lib/db/index.ts (regex breaks Neon URLs).
+  let connectionString = rawUrl
+  try {
+    const url = new URL(rawUrl)
+    url.searchParams.delete('sslmode')
+    url.searchParams.delete('channel_binding')
+    connectionString = url.toString()
+  } catch {
+    connectionString = rawUrl
+  }
 
   return new Pool({
     connectionString,
@@ -41,7 +49,16 @@ async function tableExists(pool: Pool, tableName: string) {
 }
 
 async function applySqlFile(pool: Pool, filePath: string) {
-  const sql = fs.readFileSync(filePath, 'utf8')
+  // The Cloudflare Worker has no filesystem — fall back to the SQL embedded at
+  // build time so guest bootstrap can still create the schema there.
+  let sql: string
+  try {
+    sql = fs.readFileSync(filePath, 'utf8')
+  } catch {
+    const embedded = SCHEMA_SQL[path.basename(filePath)]
+    if (!embedded) throw new Error(`SQL file not found: ${filePath}`)
+    sql = embedded
+  }
   const statements = sql
     .split(';')
     .map((statement) => statement.trim())
@@ -64,55 +81,40 @@ async function ensureSchema(pool: Pool) {
     path.join(process.cwd(), 'drizzle', 'supabase_apply_0000.sql')
   )
 
-  const migrationPath = path.join(
-    process.cwd(),
-    'drizzle',
-    '0001_account_display_name.sql'
+  // 0002 (statement profile) and the access-flow files are applied below by
+  // ensureStatementProfileColumns / ensureAccessFlowTables on every run.
+  await applySqlFile(
+    pool,
+    path.join(process.cwd(), 'drizzle', '0001_account_display_name.sql')
   )
-  if (fs.existsSync(migrationPath)) {
-    await applySqlFile(pool, migrationPath)
-  }
-
-  const statementProfileMigration = path.join(
-    process.cwd(),
-    'drizzle',
-    '0002_bank_account_statement_profile.sql'
-  )
-  if (fs.existsSync(statementProfileMigration)) {
-    await applySqlFile(pool, statementProfileMigration)
-  }
 
   console.log('[ensure-db] Schema applied.')
 }
 
+/**
+ * Applies the idempotent statement-profile column migration (0002) so a
+ * database created from the old supabase_apply_0000.sql still gets the
+ * bank_account columns Drizzle selects. Runtime fallback for Workers, where
+ * `drizzle-kit migrate` cannot run.
+ */
 async function ensureStatementProfileColumns(pool: Pool) {
   if (!(await tableExists(pool, 'bank_account'))) return
-
-  const statementProfileMigration = path.join(
-    process.cwd(),
-    'drizzle',
-    '0002_bank_account_statement_profile.sql'
+  // Idempotent (ADD COLUMN IF NOT EXISTS); applySqlFile falls back to the
+  // embedded copy on Workers, where the .sql files are not on disk.
+  await applySqlFile(
+    pool,
+    path.join(process.cwd(), 'drizzle', '0002_bank_account_statement_profile.sql')
   )
-  if (fs.existsSync(statementProfileMigration)) {
-    await applySqlFile(pool, statementProfileMigration)
-  }
 }
 
 /** Access flow tables (idempotent CREATE TABLE IF NOT EXISTS) — needed by the welcome gate + e2e. */
 async function ensureAccessFlowTables(pool: Pool) {
-  if (!(await tableExists(pool, 'access_session'))) {
-    const accessFlowMigration = path.join(process.cwd(), 'drizzle', '0003_access_flow.sql')
-    if (fs.existsSync(accessFlowMigration)) {
-      await applySqlFile(pool, accessFlowMigration)
-      console.log('[ensure-db] Access flow tables applied.')
-    }
-  }
-
-  const accessRequestEmailMigration = path.join(process.cwd(), 'drizzle', '0004_access_request_email.sql')
-  if (fs.existsSync(accessRequestEmailMigration)) {
-    await applySqlFile(pool, accessRequestEmailMigration)
-    console.log('[ensure-db] Access request email migration applied.')
-  }
+  // Both files are idempotent (CREATE TABLE / ADD COLUMN IF NOT EXISTS).
+  await applySqlFile(pool, path.join(process.cwd(), 'drizzle', '0003_access_flow.sql'))
+  await applySqlFile(
+    pool,
+    path.join(process.cwd(), 'drizzle', '0004_access_request_email.sql')
+  )
 }
 
 async function ensureGuestUser(pool: Pool) {
@@ -258,7 +260,7 @@ async function ensureDemoAccountBalance(pool: Pool) {
     // Reclaim shared demo IBAN if it still belongs to a legacy user id.
     const byIban = await pool.query(
       `SELECT id, balance FROM "bank_account" WHERE "accountNumber" = $1 LIMIT 1`,
-      ['SK3109000000005012345678']
+      ['SK0509000032198244719283']
     )
     if (byIban.rows.length > 0) {
       await pool.query(
@@ -281,7 +283,7 @@ async function ensureDemoAccountBalance(pool: Pool) {
          "productLabel", "holderAddressLine1", "holderAddressLine2",
          balance, currency, "isActive", "createdAt", "updatedAt"
        ) VALUES (
-         $1, $2, 'SK3109000000005012345678', 'Osobný účet', 'checking',
+         $1, $2, 'SK0509000032198244719283', 'Osobný účet', 'checking',
          'Osobný účet', 'Tomášikova 12', '831 04 Bratislava',
          $3, 'EUR', true, NOW(), NOW()
        )
@@ -329,7 +331,7 @@ async function ensureGuestBankAccount(pool: Pool) {
   }
 
   const SEED_CENTS = 666_000
-  const GUEST_IBAN = 'SK3109000000005012345679'
+  const GUEST_IBAN = 'SK4009000008514739206185'
   const GUEST_ACCOUNT_ID = 'acc-guest-default'
 
   const user = await pool.query(`SELECT id FROM "user" WHERE email = $1 LIMIT 1`, [
@@ -386,15 +388,6 @@ async function ensureGuestBankAccount(pool: Pool) {
   console.log(`[ensure-db] Guest account balance preserved (${current} cents).`)
 }
 
-async function ensureTransactionSuperadminColumn(pool: Pool) {
-  if (!(await tableExists(pool, 'transaction'))) return
-  try {
-    await pool.query('ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS "isSuperadmin" boolean NOT NULL DEFAULT false;')
-  } catch (err) {
-    console.warn('[ensure-db] Warning adding isSuperadmin column:', err)
-  }
-}
-
 export async function ensureDatabase() {
   const pool = buildPool()
   if (!pool) return
@@ -404,7 +397,6 @@ export async function ensureDatabase() {
     await ensureSchema(pool)
     await ensureStatementProfileColumns(pool)
     await ensureAccessFlowTables(pool)
-    await ensureTransactionSuperadminColumn(pool)
     await ensureGuestUser(pool)
     await migrateLegacyDemoUserIds(pool)
     await ensureDemoAccountBalance(pool)
