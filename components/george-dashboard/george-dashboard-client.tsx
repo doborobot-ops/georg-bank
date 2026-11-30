@@ -278,6 +278,7 @@ export function GeorgeDashboardClient({
   const [isSimulatorLoggedIn, setIsSimulatorLoggedIn] = useState(false)
   const [isPasscodeScreen, setIsPasscodeScreen] = useState(true)
   const [passcode, setPasscode] = useState('')
+  const [isPinVerifying, setIsPinVerifying] = useState(false)
   const [loginError, setLoginError] = useState<string | null>(null)
 
   // BIOMETRIA TVÁROU (FACE ID) CEZ WEB_KAMERU (FACE-API)
@@ -1208,37 +1209,64 @@ export function GeorgeDashboardClient({
     }, 1200)
   }
 
+  const verifyPin = async (pin: string): Promise<Response | null> => {
+    try {
+      return await fetch('/api/pin/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin }),
+      })
+    } catch {
+      return null
+    }
+  }
+
   const handleKeypadPress = async (digit: string) => {
-    if (passcode.length >= 6) return
+    if (passcode.length >= 6 || isPinVerifying) return
     const newPasscode = passcode + digit
     setPasscode(newPasscode)
     setLoginError(null)
 
-    if (newPasscode.length === 6) {
-      try {
-        const response = await fetch('/api/pin/verify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin: newPasscode }),
-        })
-        if (response.ok) {
-          const resData = await response.json().catch(() => ({}))
-          if (typeof resData?.balanceEur === 'number') {
-            setState((prev) => ({
-              ...prev,
-              spaceBalance: resData.balanceEur,
-            }))
-          }
-          setIsSimulatorLoggedIn(true)
-          setPasscode('')
-        } else {
-          setLoginError('Nesprávny PIN kód. Skúste to znova.')
-          setPasscode('')
-        }
-      } catch {
-        setLoginError('Nepodarilo sa overiť PIN. Skúste to znova.')
-        setPasscode('')
+    if (newPasscode.length !== 6) return
+
+    setIsPinVerifying(true)
+    try {
+      // A cold Worker can answer the first request with 5xx; retry once before
+      // telling the user their PIN is wrong.
+      let response = await verifyPin(newPasscode)
+      if (response && response.status >= 500) {
+        await new Promise((resolve) => setTimeout(resolve, 400))
+        response = await verifyPin(newPasscode)
       }
+
+      if (!response) {
+        setLoginError('Nepodarilo sa spojiť so serverom. Skúste to znova.')
+        setPasscode('')
+        return
+      }
+
+      if (response.ok) {
+        const resData = await response.json().catch(() => ({}))
+        if (typeof resData?.balanceEur === 'number') {
+          setState((prev) => ({
+            ...prev,
+            spaceBalance: resData.balanceEur,
+          }))
+        }
+        setIsSimulatorLoggedIn(true)
+        setPasscode('')
+        return
+      }
+
+      // Only a rejected PIN is the user's mistake; anything else is ours.
+      setLoginError(
+        response.status === 401
+          ? 'Nesprávny PIN kód. Skúste to znova.'
+          : 'Overenie PIN zlyhalo na serveri. Skúste to znova.'
+      )
+      setPasscode('')
+    } finally {
+      setIsPinVerifying(false)
     }
   }
 
