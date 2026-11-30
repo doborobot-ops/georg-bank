@@ -69,8 +69,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    await pool.query('SELECT 1')
-
+    // db.execute already proves connectivity through this same pool.
     const res = await db.execute(sql`SELECT 1 as success`)
     return NextResponse.json({ success: true, dbResponse: res })
   } catch (err) {

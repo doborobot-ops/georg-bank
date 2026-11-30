@@ -1,50 +1,33 @@
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
-import { Pool as NeonPool } from '@neondatabase/serverless'
-import { neonConfig } from '@neondatabase/serverless'
+import { Pool as NeonPool, neonConfig } from '@neondatabase/serverless'
 import * as schema from './schema'
 import { resolveDatabaseUrl } from './resolve-database-url'
+import { buildConnectionString } from './connection-string'
 
-// Strip query params the drivers must not see: `sslmode` overrides our explicit
-// ssl object, and `channel_binding` is not understood by every driver — left in
-// place it leaks into the database name (e.g. `neondb&channel_binding=require`).
-function buildConnectionString(raw?: string): string | undefined {
-  if (!raw) return undefined
-  try {
-    const url = new URL(raw)
-    url.searchParams.delete('sslmode')
-    url.searchParams.delete('channel_binding')
-    return url.toString()
-  } catch {
-    return raw
-      .replace(/[?&]sslmode=[^&]*/g, '')
-      .replace(/[?&]channel_binding=[^&]*/g, '')
-      .replace(/[?&]$/, '')
-  }
-}
+const rawUrl = resolveDatabaseUrl() || 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
 
-const rawUrl = resolveDatabaseUrl() || process.env.DATABASE_URL || 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
-// Detect Cloudflare Workers. `navigator.userAgent` is the runtime's own marker
-// on Workers (it is "Node.js" under plain Node), so OR it with the env markers.
+// workerd reports itself only through `navigator.userAgent`; Node, Deno and Bun
+// keep it as "Node.js/…" (or leave navigator undefined), so this is false
+// there. A loopback address means a local Postgres the Workers pool cannot
+// reach, so it keeps the plain `pg` pool even under workerd.
 const isCloudflareRuntime =
-  !rawUrl?.includes('127.0.0.1') &&
-  ((typeof process !== 'undefined' &&
-    (process.env.CF_WORKERS_ENV !== undefined ||
-      process.env.NEXT_WORKER_ENV !== undefined)) ||
-    (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers'))
+  typeof navigator !== 'undefined' &&
+  navigator.userAgent === 'Cloudflare-Workers' &&
+  !rawUrl.includes('127.0.0.1')
 
 // Cloudflare Workers cannot keep a raw TCP socket alive between requests — a
 // module-level `pg` pool reuses sockets that belong to an earlier request, which
 // throws "Cannot perform I/O on behalf of a different request" / connect
-// timeouts and kills the worker (502). On Workers we use Neon's WebSocket pool
-// instead (same query/transaction API, no cross-request socket reuse).
+// timeouts and kills the worker (502). On Workers we use Neon's pool instead
+// (same query/transaction API, no cross-request socket reuse).
 if (isCloudflareRuntime) {
   // Send plain queries over stateless HTTP fetch; only transactions use a
-  // WebSocket. Workers must not reuse a socket/socket-like object across requests.
+  // WebSocket. Workers must not reuse a socket-like object across requests.
   neonConfig.poolQueryViaFetch = true
 }
 
-const hasSsl = rawUrl?.includes('sslmode=') ?? false
+const hasSsl = rawUrl.includes('sslmode=')
 const connectionString = buildConnectionString(rawUrl)
 
 export const pool: Pool = isCloudflareRuntime
@@ -58,7 +41,7 @@ export const pool: Pool = isCloudflareRuntime
 
 // Without a listener, an idle-client socket error is emitted as an unhandled
 // 'error' event — on Cloudflare Workers that kills the whole request (502).
-pool.on?.('error', (error: Error) => {
+pool.on('error', (error: Error) => {
   const message = error instanceof Error ? error.message : String(error)
   console.error('[db] idle client error:', message)
 })

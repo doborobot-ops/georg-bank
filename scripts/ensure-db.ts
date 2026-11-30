@@ -3,6 +3,7 @@ import path from 'path'
 import { config as loadEnv } from 'dotenv'
 import { Pool } from 'pg'
 import { resolveDatabaseUrl } from '../lib/db/resolve-database-url'
+import { buildConnectionString } from '../lib/db/connection-string'
 import { SCHEMA_SQL } from '../lib/db/schema-sql.generated'
 
 // `npm run build` runs this before Next.js loads .env.local
@@ -23,19 +24,9 @@ function buildPool() {
   }
 
   const hasSsl = rawUrl.includes('sslmode=')
-  // URL-based param stripping — see lib/db/index.ts (regex breaks Neon URLs).
-  let connectionString = rawUrl
-  try {
-    const url = new URL(rawUrl)
-    url.searchParams.delete('sslmode')
-    url.searchParams.delete('channel_binding')
-    connectionString = url.toString()
-  } catch {
-    connectionString = rawUrl
-  }
 
   return new Pool({
-    connectionString,
+    connectionString: buildConnectionString(rawUrl),
     ssl: hasSsl ? { rejectUnauthorized: false } : undefined,
   })
 }
