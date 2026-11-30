@@ -44,6 +44,77 @@ jobs:
       - name: Unit tests
         run: npm run test:unit
 
+  # Verifies the runtime bootstrap path rather than assuming it: an empty
+  # database, then Drizzle migrations and scripts/ensure-db.ts, then the real
+  # PIN verify and transactions endpoints against it.
+  bootstrap:
+    name: Bootstrap on empty Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bootstrap_check
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d bootstrap_check"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      CI: true
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/bootstrap_check
+      BETTER_AUTH_SECRET: ci-bootstrap-better-auth-secret-32-chars
+      BETTER_AUTH_URL: http://localhost:3030
+      GUEST_USER_EMAIL: bootstrap-guest@local.test
+      GUEST_USER_PASSWORD: bootstrap1234
+      APP_PIN: "999999"
+      SITE_GATE_ENABLED: "false"
+      DISABLE_RATE_LIMIT: "true"
+      E2E_TEST_MODE: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Migrations on an empty database
+        run: npx drizzle-kit migrate
+
+      - name: Runtime bootstrap (ensure-db)
+        run: npx tsx scripts/ensure-db.ts
+
+      - name: Build app
+        run: npx next build
+
+      - name: Start app
+        run: |
+          npx next start -p 3030 &
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:3030/api/health >/dev/null; then
+              echo "Server ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Server failed to start"
+          exit 1
+
+      - name: Verify PIN verify + transactions on the bootstrapped database
+        run: npx tsx scripts/verify-bootstrap.ts
+
   e2e:
     name: Playwright (chromium)
     runs-on: ubuntu-latest
